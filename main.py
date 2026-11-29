@@ -1,6 +1,7 @@
-"""VocalLedger API.  Run:  uvicorn main:app --reload   then open http://127.0.0.1:8000/docs"""
+"""VocalLedger API.  Run:  uvicorn main:app --host 0.0.0.0 --port 8000 --reload   then open http://127.0.0.1:8000/docs"""
 from contextlib import asynccontextmanager
 from datetime import date
+from pathlib import Path
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
@@ -9,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from pathlib import Path
 
 load_dotenv()  # reads the API key from the .env file (never commit that file)
 
@@ -24,7 +24,14 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="VocalLedger", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 ROOT = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
@@ -46,6 +53,11 @@ class TransactionIn(BaseModel):
 @app.get("/")
 def root():
     return FileResponse(ROOT / "static" / "index.html")
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "VocalLedger"}
 
 
 @app.post("/parse")
