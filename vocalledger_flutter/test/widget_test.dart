@@ -6,15 +6,13 @@ void main() {
   testWidgets('shows the logo, then the ledger chat', (tester) async {
     await tester.pumpWidget(const VocalLedgerApp());
     expect(find.bySemanticsLabel('VocalLedger'), findsOneWidget);
-    expect(find.text('Ledger chat'), findsNothing);
+    expect(find.text('CHAT'), findsNothing);
 
     await tester.pump(SplashScreen.hold);
     await tester.pumpAndSettle();
 
-    expect(find.text('Ledger chat'), findsOneWidget);
-    expect(
-      find.text('Hi! Tell me about a sale, expense, or money owed.'),
-      findsWidgets,
-    );
+    expect(find.text('CHAT'), findsOneWidget);
+    expect(find.text('Tap to start'), findsOneWidget);
+    expect(find.textContaining('Hi! Tell me about a sale'), findsOneWidget);
   });
 }

@@ -3,14 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../theme.dart';
-import 'dashboard_screen.dart';
-
-class ChatMessage {
-  ChatMessage({required this.role, required this.content});
-
-  final String role;
-  final String content;
-}
+import '../widgets/ledger_background.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
@@ -20,72 +13,56 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  static const _greeting = 'Hi! Tell me about a sale, expense, or money owed.';
-
+  static const _greeting = 'Hi! Tell me about a sale, expense,\nor money owed.';
   static const _speech = MethodChannel('vocalledger/speech');
 
   final LedgerApi _api = LedgerApi();
   final TextEditingController _input = TextEditingController();
-  final ScrollController _scroll = ScrollController();
-
-  final List<ChatMessage> _messages = [
-    ChatMessage(role: 'bot', content: _greeting),
-  ];
 
   ParsedEntry? _pending;
   String _state = 'idle';
+  String _heard = '';
+  String? _note;
 
   @override
   void dispose() {
     _input.dispose();
-    _scroll.dispose();
     super.dispose();
   }
 
-  void _addMessage(String role, String content) {
-    setState(() {
-      _messages.add(ChatMessage(role: role, content: content));
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      _scroll.animateTo(
-        _scroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOut,
-      );
-    });
-  }
-
-  Future<void> _submit(String text, {bool fromVoice = false}) async {
+  Future<void> _submit(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty || _state == 'processing') return;
     setState(() {
       _pending = null;
+      _note = null;
       _state = 'processing';
     });
-    if (!fromVoice) _input.clear();
-    _addMessage('user', fromVoice ? 'Voice: "$trimmed"' : trimmed);
+    _input.clear();
 
     try {
       final parsed = await _api.parse(trimmed);
       if (!mounted) return;
       if (!parsed.canSave) {
-        _addMessage(
-          'bot',
-          parsed.message ??
-              "Sorry, I didn't understand that. Try: Maya owes 1500 for cakes.",
-        );
-        setState(() => _state = 'idle');
+        setState(() {
+          _heard = '';
+          _state = 'idle';
+          _note = parsed.message ??
+              "Sorry, I didn't understand that. Try: Maya owes 1500 for cakes.";
+        });
         return;
       }
       setState(() {
         _pending = parsed;
+        _heard = '';
         _state = 'idle';
       });
     } on ApiException catch (err) {
       if (!mounted) return;
-      _addMessage('bot', err.message);
-      setState(() => _state = 'idle');
+      setState(() {
+        _state = 'idle';
+        _note = err.message;
+      });
     }
   }
 
@@ -98,66 +75,91 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       final cash = saved['cash_in_hand'];
       final liquid = cash is Map ? cash['liquid_cash'] : null;
-      _addMessage(
-        'bot',
-        liquid == null
-            ? 'Transaction saved.'
-            : 'Transaction saved. Liquid cash is now Rs. ${formatRupees(liquid as num)}.',
-      );
       setState(() {
         _pending = null;
         _state = 'idle';
+        _note = liquid == null
+            ? 'Transaction saved.'
+            : 'Transaction saved. Liquid cash is now Rs. ${formatRupees(liquid as num)}.';
       });
     } on ApiException catch (err) {
       if (!mounted) return;
-      _addMessage('bot', err.message);
-      setState(() => _state = 'idle');
+      setState(() {
+        _state = 'idle';
+        _note = err.message;
+      });
     }
   }
 
   Future<void> _toggleMic() async {
     if (_state == 'processing') return;
+    if (_state == 'recording') return;
     setState(() {
       _pending = null;
+      _note = null;
+      _heard = '';
       _state = 'recording';
     });
     try {
       final text = await _speech.invokeMethod<String>('listen');
       if (!mounted) return;
-      setState(() => _state = 'idle');
-      if (text != null && text.trim().isNotEmpty) {
-        await _submit(text.trim(), fromVoice: true);
-      }
+      final heard = text?.trim() ?? '';
+      setState(() {
+        _heard = heard;
+        _state = heard.isEmpty ? 'idle' : 'heard';
+        if (heard.isNotEmpty) _input.text = heard;
+      });
     } on PlatformException {
       if (!mounted) return;
-      setState(() => _state = 'idle');
-      _addMessage(
-        'bot',
-        'Microphone is not available on this phone. Type the transaction instead.',
-      );
+      setState(() {
+        _state = 'idle';
+        _note = 'Microphone is not available on this phone. Type the transaction instead.';
+      });
     }
   }
 
-  String get _instruction {
-    if (_state == 'recording') {
-      return 'Listening...';
-    }
-    if (_state == 'processing') return 'Processing... one moment.';
-    return _greeting;
-  }
+  bool get _showListening => _state == 'recording' || _state == 'heard' || _heard.isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      resizeToAvoidBottomInset: true,
-      body: SafeArea(
+    final recording = _state == 'recording';
+    return LedgerBackground(
+      child: SafeArea(
+        bottom: false,
         child: Column(
           children: [
             _header(),
-            Expanded(child: _messagesList()),
-            _visualizer(),
-            _inputBar(),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(22, 28, 22, 12),
+                child: Column(
+                  children: [
+                    _promptCard(),
+                    if (_pending != null) ...[
+                      const SizedBox(height: 16),
+                      _confirmCard(_pending!),
+                    ],
+                    if (_note != null) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        _note!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 15, color: AppColors.textPrimary),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            _inputRow(),
+            const SizedBox(height: 18),
+            _mic(recording),
+            const SizedBox(height: 8),
+            Text(
+              recording ? 'Tap to stop' : 'Tap to start',
+              style: const TextStyle(fontSize: 14, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 14),
           ],
         ),
       ),
@@ -165,85 +167,81 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _header() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-      decoration: const BoxDecoration(
-        color: AppColors.white,
-        border: Border(bottom: BorderSide(color: AppColors.border)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Image.asset(
-            'assets/logo.png',
-            height: 88,
-            fit: BoxFit.contain,
-            alignment: Alignment.centerLeft,
-            semanticLabel: 'VocalLedger',
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Ledger chat',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
+    return const Padding(
+      padding: EdgeInsets.fromLTRB(20, 14, 20, 0),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'CHAT',
+              style: TextStyle(
+                color: AppColors.chatTitle,
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
               ),
-              TextButton(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const DashboardScreen()),
-                  );
-                },
-                child: const Text('Dashboard >'),
-              ),
-            ],
-          ),
-        ],
+            ),
+            SizedBox(height: 2),
+            Text(
+              'Listening state',
+              style: TextStyle(fontSize: 16, color: AppColors.textPrimary),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _messagesList() {
-    return ListView.builder(
-      controller: _scroll,
-      padding: const EdgeInsets.all(16),
-      itemCount: _messages.length + (_pending != null ? 1 : 0),
-      itemBuilder: (context, index) {
-        if (index == _messages.length) return _confirmCard(_pending!);
-        final message = _messages[index];
-        final isUser = message.role == 'user';
-        return Align(
-          alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 280),
-            margin: const EdgeInsets.symmetric(vertical: 4),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: isUser ? AppColors.primary : AppColors.white,
-              borderRadius: BorderRadius.only(
-                topLeft: Radius.circular(isUser ? 15 : 0),
-                topRight: Radius.circular(isUser ? 0 : 15),
-                bottomLeft: const Radius.circular(15),
-                bottomRight: const Radius.circular(15),
+  Widget _promptCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(18, 22, 18, 20),
+      decoration: BoxDecoration(
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x14000000),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        children: [
+          if (_state == 'processing')
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: SizedBox(
+                height: 36,
+                width: 36,
+                child: CircularProgressIndicator(strokeWidth: 3, color: AppColors.micGreen),
               ),
-            ),
-            child: Text(
-              message.content,
-              style: TextStyle(
-                fontSize: 16,
-                color: isUser ? AppColors.white : AppColors.textPrimary,
-              ),
+            )
+          else
+            const _Waveform(),
+          const SizedBox(height: 14),
+          Text(
+            _showListening ? 'Listening...' : _greeting,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 16,
+              height: 1.35,
+              color: AppColors.textPrimary,
             ),
           ),
-        );
-      },
+          if (_showListening && _heard.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              '"$_heard"',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 15, height: 1.35, color: AppColors.textPrimary),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -255,27 +253,22 @@ class _ChatScreenState extends State<ChatScreen> {
       if (entry.item != null) 'Item: ${entry.item}',
     ];
     return Container(
-      margin: const EdgeInsets.only(top: 8),
-      padding: const EdgeInsets.all(14),
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppColors.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x14000000), blurRadius: 12, offset: Offset(0, 3)),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Is this right?',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-          ),
+          const Text('Is this right?', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
-          for (final row in rows)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(row, style: const TextStyle(fontSize: 15)),
-            ),
-          const SizedBox(height: 4),
+          for (final row in rows) Text(row, style: const TextStyle(fontSize: 15, height: 1.4)),
+          const SizedBox(height: 6),
           Text(
             entry.source == 'regex' ? 'Read by rules' : 'Read by AI',
             style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
@@ -285,14 +278,12 @@ class _ChatScreenState extends State<ChatScreen> {
             children: [
               FilledButton(
                 onPressed: _state == 'processing' ? null : _save,
-                style: FilledButton.styleFrom(backgroundColor: AppColors.primary),
+                style: FilledButton.styleFrom(backgroundColor: AppColors.micGreen),
                 child: const Text('Save'),
               ),
               const SizedBox(width: 8),
               OutlinedButton(
-                onPressed: _state == 'processing'
-                    ? null
-                    : () => setState(() => _pending = null),
+                onPressed: _state == 'processing' ? null : () => setState(() => _pending = null),
                 child: const Text('Discard'),
               ),
             ],
@@ -302,108 +293,96 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _visualizer() {
-    final recording = _state == 'recording';
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
-      decoration: const BoxDecoration(
-        color: AppColors.white,
-        border: Border(top: BorderSide(color: AppColors.border)),
-      ),
-      child: Column(
+  Widget _inputRow() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      child: Row(
         children: [
-          if (_state == 'processing')
-            const SizedBox(
-              height: 36,
-              child: Center(
-                child: CircularProgressIndicator(color: AppColors.primary),
-              ),
-            )
-          else
-            SizedBox(
-              height: 36,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (var i = 0; i < 15; i++)
-                    Container(
-                      width: 4,
-                      height: i % 3 == 0 ? 18 : (i % 2 == 0 ? 28 : 12),
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
-                      decoration: BoxDecoration(
-                        color: recording ? AppColors.primary : AppColors.border,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                ],
+          Expanded(
+            child: TextField(
+              controller: _input,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: _submit,
+              textInputAction: TextInputAction.send,
+              decoration: InputDecoration(
+                hintText: 'Or type here, e.g. Sunil owes me 4000',
+                hintStyle: const TextStyle(color: Color(0xFF9AA0A6), fontSize: 14),
+                filled: true,
+                fillColor: AppColors.white,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(28),
+                  borderSide: const BorderSide(color: Color(0xFFD5DDD4)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(28),
+                  borderSide: const BorderSide(color: AppColors.micGreen),
+                ),
               ),
             ),
-          const SizedBox(height: 8),
-          Text(
-            _instruction,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 16, color: AppColors.textSecondary),
+          ),
+          const SizedBox(width: 10),
+          Material(
+            color: AppColors.micGreen,
+            shape: const CircleBorder(),
+            elevation: 2,
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: _state == 'processing' ? null : () => _submit(_input.text),
+              child: const SizedBox(
+                width: 46,
+                height: 46,
+                child: Icon(Icons.arrow_forward, color: AppColors.white),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _inputBar() {
-    final hasText = _input.text.trim().isNotEmpty;
-    final recording = _state == 'recording';
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-      color: AppColors.white,
+  Widget _mic(bool recording) {
+    return Material(
+      color: recording ? AppColors.micOrange : AppColors.micGreen,
+      shape: const CircleBorder(),
+      elevation: 4,
+      shadowColor: Colors.black26,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: _state == 'processing' ? null : _toggleMic,
+        child: const SizedBox(
+          width: 78,
+          height: 78,
+          child: Icon(Icons.mic, color: AppColors.white, size: 36),
+        ),
+      ),
+    );
+  }
+}
+
+class _Waveform extends StatelessWidget {
+  const _Waveform();
+
+  static const _heights = [14.0, 22.0, 30.0, 18.0, 28.0, 12.0, 24.0, 16.0, 26.0, 10.0];
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 34,
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Expanded(
-            child: TextField(
-              controller: _input,
-              minLines: 1,
-              maxLines: 4,
-              onChanged: (_) => setState(() {}),
-              onSubmitted: _submit,
-              decoration: InputDecoration(
-                hintText: 'Type a transaction, e.g. Kamal owes me 4000',
-                filled: true,
-                fillColor: AppColors.background,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
-                ),
+          for (final height in _heights)
+            Container(
+              width: 4,
+              height: height,
+              margin: const EdgeInsets.symmetric(horizontal: 2.5),
+              decoration: BoxDecoration(
+                color: AppColors.micGreen,
+                borderRadius: BorderRadius.circular(2),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Material(
-            color: recording
-                ? AppColors.secondary
-                : AppColors.primary,
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: _state == 'processing'
-                  ? null
-                  : hasText
-                      ? () => _submit(_input.text)
-                      : _toggleMic,
-              child: SizedBox(
-                width: 44,
-                height: 44,
-                child: Icon(
-                  hasText
-                      ? Icons.arrow_upward
-                      : recording
-                          ? Icons.stop
-                          : Icons.mic,
-                  color: AppColors.white,
-                ),
-              ),
-            ),
-          ),
         ],
       ),
     );
