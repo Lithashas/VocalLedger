@@ -188,9 +188,9 @@ def get_balance(name, db_path=DB_PATH):
         if contact is None:
             raise LookupError(f"no contact named {name}")
         rows = conn.execute(
-            """SELECT r.id AS receivable_id, r.amount, t.item, r.due_date
+            """SELECT r.id AS receivable_id, r.amount, t.item, r.due_date, t.created_at
                FROM receivables r JOIN transactions t ON t.id = r.transaction_id
-               WHERE r.contact_id = ? AND r.status = 'open' ORDER BY r.due_date""",
+               WHERE r.contact_id = ? AND r.status = 'open' ORDER BY t.created_at""",
             (contact["id"],),
         ).fetchall()
     items = [dict(r) for r in rows]

@@ -70,6 +70,14 @@ class LedgerApi {
     return _send('GET', '/cash-in-hand');
   }
 
+  Future<Map<String, dynamic>> balance(String name) async {
+    return _send('GET', '/balance/${Uri.encodeComponent(name)}');
+  }
+
+  Future<Map<String, dynamic>> markPaid(int receivableId) async {
+    return _send('POST', '/debts/$receivableId/paid', {});
+  }
+
   Future<Map<String, dynamic>> _send(
     String method,
     String path, [
@@ -120,6 +128,43 @@ class LedgerApi {
 }
 
 String formatRupees(num value) {
-  if (value == value.roundToDouble()) return value.toInt().toString();
-  return value.toStringAsFixed(2);
+  final negative = value < 0;
+  final abs = value.abs();
+  final fixed = abs == abs.roundToDouble() ? abs.toInt().toString() : abs.toStringAsFixed(2);
+  final parts = fixed.split('.');
+  final whole = parts[0].replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (match) => ',',
+  );
+  final text = parts.length == 2 ? '$whole.${parts[1]}' : whole;
+  return negative ? '-$text' : text;
+}
+
+String? balanceName(String text) {
+  var cleaned = text.toLowerCase().trim();
+  cleaned = cleaned.replaceAll(RegExp(r'[?.!,]'), ' ');
+  cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+  cleaned = cleaned.replaceAll(RegExp(r"^(hey|hi|ok|so|please)\s+"), '');
+
+  final patterns = [
+    RegExp(r"^(?:how much|what|whats|what's)(?: money)? does (.+?) owe"),
+    RegExp(r'^does (.+?) owe'),
+    RegExp(r'^how much is (.+?) owing'),
+    RegExp(r"^what(?:'s| is) (.+?)(?:'s)? balance"),
+    RegExp(r"^(.+?)(?:'s)? balance$"),
+    RegExp(r'^balance (?:of|for) (.+)$'),
+  ];
+  for (final pattern in patterns) {
+    final match = pattern.firstMatch(cleaned);
+    if (match == null) continue;
+    var name = match.group(1)!.trim();
+    name = name.replaceAll(RegExp(r'\s+(me|you|us|now|today|money)$'), '').trim();
+    if (name.isEmpty || RegExp(r'\d').hasMatch(name)) continue;
+    return name
+        .split(' ')
+        .where((part) => part.isNotEmpty)
+        .map((part) => part[0].toUpperCase() + part.substring(1))
+        .join(' ');
+  }
+  return null;
 }
